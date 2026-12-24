@@ -153,15 +153,9 @@ func (r *schemaResource) IdentitySchema(_ context.Context, _ resource.IdentitySc
 }
 
 func (r *schemaResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
+	if client := clientFromProviderData(req.ProviderData, &resp.Diagnostics); client != nil {
+		r.client = client
 	}
-	client, ok := req.ProviderData.(*srclient.SchemaRegistryClient)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider data type", fmt.Sprintf("Expected *srclient.SchemaRegistryClient, got: %T.", req.ProviderData))
-		return
-	}
-	r.client = client
 }
 
 func (r *schemaResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -177,7 +171,7 @@ func (r *schemaResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	if !plan.Compatibility.IsNull() && !plan.Compatibility.IsUnknown() && plan.Compatibility.ValueString() != "" {
+	if isSet(plan.Compatibility) {
 		if _, err := r.client.ChangeSubjectCompatibilityLevel(subject, srclient.CompatibilityLevel(plan.Compatibility.ValueString())); err != nil {
 			resp.Diagnostics.AddError("Failed to set compatibility level", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 			return
@@ -234,7 +228,7 @@ func (r *schemaResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 
-	if !plan.Compatibility.Equal(state.Compatibility) && !plan.Compatibility.IsNull() && !plan.Compatibility.IsUnknown() && plan.Compatibility.ValueString() != "" {
+	if !plan.Compatibility.Equal(state.Compatibility) && isSet(plan.Compatibility) {
 		if _, err := r.client.ChangeSubjectCompatibilityLevel(subject, srclient.CompatibilityLevel(plan.Compatibility.ValueString())); err != nil {
 			resp.Diagnostics.AddError("Failed to set compatibility level", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 			return
@@ -306,10 +300,7 @@ func (r *schemaResource) readInto(ctx context.Context, m *schemaResourceModel, d
 		return false
 	}
 
-	schemaType := srclient.Avro
-	if t := sch.SchemaType(); t != nil && *t != "" {
-		schemaType = *t
-	}
+	schemaType := schemaTypeOfSchema(sch)
 
 	// Keep the configured text when the registry stores a canonicalized form
 	// of the same schema (Schema Registry re-renders PROTOBUF schemas): if the
@@ -365,6 +356,15 @@ func schemaTypeOf(v types.String) srclient.SchemaType {
 		return srclient.Avro
 	}
 	return srclient.SchemaType(v.ValueString())
+}
+
+// schemaTypeOfSchema returns the type of a registered schema; the registry
+// omits it for AVRO.
+func schemaTypeOfSchema(sch *srclient.Schema) srclient.SchemaType {
+	if t := sch.SchemaType(); t != nil && *t != "" {
+		return *t
+	}
+	return srclient.Avro
 }
 
 func expandReferences(references []schemaReferenceModel) []srclient.Reference {

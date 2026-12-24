@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/list"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -119,21 +120,7 @@ func (p *schemaRegistryProvider) Configure(ctx context.Context, req provider.Con
 	hasBasicAuth := username != "" && password != ""
 	hasOAuth2 := oauth2TokenURL != "" && oauth2ClientID != "" && oauth2ClientSecret != ""
 
-	authMethods := 0
-	if hasBasicAuth {
-		authMethods++
-	}
-	if bearerToken != "" {
-		authMethods++
-	}
-	if hasOAuth2 {
-		authMethods++
-	}
-	if authMethods > 1 {
-		resp.Diagnostics.AddError(
-			"Conflicting authentication methods",
-			"only one of username/password, bearer_token, or oauth2 can be set",
-		)
+	if checkAuthConflict(&resp.Diagnostics, hasBasicAuth, bearerToken != "", hasOAuth2); resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -205,20 +192,24 @@ func (p *schemaRegistryProvider) ValidateConfig(ctx context.Context, req provide
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	set := func(v types.String) bool { return !v.IsNull() && !v.IsUnknown() && v.ValueString() != "" }
+	checkAuthConflict(&resp.Diagnostics,
+		isSet(config.Username) && isSet(config.Password),
+		isSet(config.BearerToken),
+		isSet(config.OAuth2TokenURL) && isSet(config.OAuth2ClientID) && isSet(config.OAuth2ClientSecret),
+	)
+}
 
-	methods := 0
-	if set(config.Username) && set(config.Password) {
-		methods++
+// checkAuthConflict adds an error when more than one authentication method
+// is fully configured.
+func checkAuthConflict(diags *diag.Diagnostics, methods ...bool) {
+	n := 0
+	for _, set := range methods {
+		if set {
+			n++
+		}
 	}
-	if set(config.BearerToken) {
-		methods++
-	}
-	if set(config.OAuth2TokenURL) && set(config.OAuth2ClientID) && set(config.OAuth2ClientSecret) {
-		methods++
-	}
-	if methods > 1 {
-		resp.Diagnostics.AddError(
+	if n > 1 {
+		diags.AddError(
 			"Conflicting authentication methods",
 			"only one of username/password, bearer_token, or oauth2 can be set",
 		)

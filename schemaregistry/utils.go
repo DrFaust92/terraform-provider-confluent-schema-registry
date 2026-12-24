@@ -2,22 +2,34 @@ package schemaregistry
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/riferrei/srclient"
 )
 
-const IDSeparator = "___"
-
-func formatSchemaVersionID(subject string) string {
-	return subject
+// clientFromProviderData returns the client the provider configured, or nil
+// (with an error for an unexpected type) before the provider is configured.
+func clientFromProviderData(providerData any, diags *diag.Diagnostics) *srclient.SchemaRegistryClient {
+	if providerData == nil {
+		return nil
+	}
+	client, ok := providerData.(*srclient.SchemaRegistryClient)
+	if !ok {
+		diags.AddError("Unexpected provider data type", fmt.Sprintf("Expected *srclient.SchemaRegistryClient, got: %T.", providerData))
+		return nil
+	}
+	return client
 }
 
-func extractSchemaVersionID(id string) string {
-	return id
+// isSet reports whether v is known, not null and not empty.
+func isSet(v types.String) bool {
+	return !v.IsNull() && !v.IsUnknown() && v.ValueString() != ""
 }
 
 // errorDetail returns err's message, with a hint when Schema Registry
