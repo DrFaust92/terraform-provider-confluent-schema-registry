@@ -63,7 +63,7 @@ func testAccClient(t *testing.T) *srclient.SchemaRegistryClient {
 	clientID := os.Getenv("SCHEMA_REGISTRY_OAUTH2_CLIENT_ID")
 	clientSecret := os.Getenv("SCHEMA_REGISTRY_OAUTH2_CLIENT_SECRET")
 	if tokenURL != "" && clientID != "" && clientSecret != "" {
-		token, err := getToken(tokenURL, clientID, clientSecret, nil)
+		token, err := getToken(context.Background(), tokenURL, clientID, clientSecret, nil)
 		if err != nil {
 			t.Fatalf("Failed to get OAuth2 token: %s", err)
 		}

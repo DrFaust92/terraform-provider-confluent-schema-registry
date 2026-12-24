@@ -124,7 +124,11 @@ func (d *schemaDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 		sch, err = d.client.GetLatestSchema(subject)
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Failed to read schema", errorDetail(err))
+		version := "latest"
+		if config.Version.ValueInt64() > 0 {
+			version = fmt.Sprint(config.Version.ValueInt64())
+		}
+		resp.Diagnostics.AddError("Failed to read schema", fmt.Sprintf("subject %q, version %s: %s", subject, version, errorDetail(err)))
 		return
 	}
 

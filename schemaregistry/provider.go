@@ -2,6 +2,7 @@ package schemaregistry
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -11,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/riferrei/srclient"
 )
 
@@ -135,13 +137,30 @@ func (p *schemaRegistryProvider) Configure(ctx context.Context, req provider.Con
 		return
 	}
 
+	if !hasBasicAuth && (username != "" || password != "") {
+		resp.Diagnostics.AddWarning(
+			"Incomplete basic authentication settings",
+			"Only one of username and password is set, so basic authentication is not used. Set both, in the configuration or via SCHEMA_REGISTRY_USERNAME and SCHEMA_REGISTRY_PASSWORD.",
+		)
+	}
+	if !hasOAuth2 && (oauth2TokenURL != "" || oauth2ClientID != "" || oauth2ClientSecret != "") {
+		resp.Diagnostics.AddWarning(
+			"Incomplete OAuth2 settings",
+			"OAuth2 needs oauth2_token_url, oauth2_client_id and oauth2_client_secret; not all are set, so OAuth2 is not used.",
+		)
+	}
+
+	ctx = tflog.SetField(ctx, "schema_registry_url", redactURL(url))
 	client := srclient.CreateSchemaRegistryClient(url)
 	switch {
 	case hasBasicAuth:
+		tflog.Debug(ctx, "Configuring Schema Registry client", map[string]any{"auth": "basic"})
 		client.SetCredentials(username, password)
 	case bearerToken != "":
+		tflog.Debug(ctx, "Configuring Schema Registry client", map[string]any{"auth": "bearer_token"})
 		client.SetBearerToken(bearerToken)
 	case hasOAuth2:
+		tflog.Debug(ctx, "Configuring Schema Registry client", map[string]any{"auth": "oauth2", "oauth2_token_url": redactURL(oauth2TokenURL)})
 		var scopes []string
 		if !config.OAuth2Scopes.IsNull() && !config.OAuth2Scopes.IsUnknown() {
 			resp.Diagnostics.Append(config.OAuth2Scopes.ElementsAs(ctx, &scopes, false)...)
@@ -149,12 +168,14 @@ func (p *schemaRegistryProvider) Configure(ctx context.Context, req provider.Con
 				return
 			}
 		}
-		token, err := getToken(oauth2TokenURL, oauth2ClientID, oauth2ClientSecret, scopes)
+		token, err := getToken(ctx, oauth2TokenURL, oauth2ClientID, oauth2ClientSecret, scopes)
 		if err != nil {
-			resp.Diagnostics.AddError("Failed to obtain OAuth2 token", err.Error())
+			resp.Diagnostics.AddError("Failed to obtain OAuth2 token", fmt.Sprintf("token URL %s: %s", redactURL(oauth2TokenURL), err))
 			return
 		}
 		client.SetBearerToken(token)
+	default:
+		tflog.Debug(ctx, "Configuring Schema Registry client", map[string]any{"auth": "none"})
 	}
 
 	resp.ResourceData = client
@@ -213,14 +234,14 @@ func stringOrEnv(v types.String, envKey string) string {
 	return os.Getenv(envKey)
 }
 
-func getToken(tokenURL, clientID, clientSecret string, scopes []string) (string, error) {
+func getToken(ctx context.Context, tokenURL, clientID, clientSecret string, scopes []string) (string, error) {
 	oauth2Client := NewOAuth2Client(&OAuth2Config{
 		TokenURL:     tokenURL,
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
 		Scopes:       scopes,
 	})
-	token, err := oauth2Client.getToken()
+	token, err := oauth2Client.getToken(ctx)
 	if err != nil {
 		return "", err
 	}

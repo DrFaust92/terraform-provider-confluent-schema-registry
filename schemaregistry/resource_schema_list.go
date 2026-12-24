@@ -93,7 +93,7 @@ func (r *schemaListResource) List(ctx context.Context, req list.ListRequest, str
 
 		if req.IncludeResource {
 			model := schemaResourceModel{ID: types.StringValue(subject)}
-			if found := reader.readInto(&model, &result.Diagnostics); !found && !result.Diagnostics.HasError() {
+			if found := reader.readInto(ctx, &model, &result.Diagnostics); !found && !result.Diagnostics.HasError() {
 				// Deleted between listing and reading; skip it.
 				continue
 			}

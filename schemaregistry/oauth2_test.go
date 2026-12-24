@@ -1,6 +1,7 @@
 package schemaregistry
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,7 @@ func TestOAuth2Client_GetToken_Success(t *testing.T) {
 	}
 
 	client := NewOAuth2Client(config)
-	token, err := client.getToken()
+	token, err := client.getToken(context.Background())
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -111,7 +112,7 @@ func TestOAuth2Client_GetToken_InvalidCredentials(t *testing.T) {
 	}
 
 	client := NewOAuth2Client(config)
-	_, err := client.getToken()
+	_, err := client.getToken(context.Background())
 
 	if err == nil {
 		t.Fatal("Expected error for invalid credentials, got nil")
@@ -133,7 +134,7 @@ func TestOAuth2Client_GetToken_ServerError(t *testing.T) {
 	}
 
 	client := NewOAuth2Client(config)
-	_, err := client.getToken()
+	_, err := client.getToken(context.Background())
 
 	if err == nil {
 		t.Fatal("Expected error for server error, got nil")
@@ -161,7 +162,7 @@ func TestGetToken_ParseConfig(t *testing.T) {
 	clientSecret := "test-client-secret"
 	scopes := []string{"scope1", "scope2"}
 
-	token, err := getToken(tokenURL, clientID, clientSecret, scopes)
+	token, err := getToken(context.Background(), tokenURL, clientID, clientSecret, scopes)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -193,7 +194,7 @@ func TestGetToken_WithoutScopes(t *testing.T) {
 	clientSecret := "test-client-secret"
 	var scopes []string // nil/empty scopes
 
-	token, err := getToken(tokenURL, clientID, clientSecret, scopes)
+	token, err := getToken(context.Background(), tokenURL, clientID, clientSecret, scopes)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -225,7 +226,7 @@ func TestGetToken_ExpiredToken(t *testing.T) {
 	clientSecret := "test-client-secret"
 	var scopes []string
 
-	token, err := getToken(tokenURL, clientID, clientSecret, scopes)
+	token, err := getToken(context.Background(), tokenURL, clientID, clientSecret, scopes)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -274,7 +275,7 @@ func TestOAuth2Client_GetToken_WithCustomScopes(t *testing.T) {
 	}
 
 	client := NewOAuth2Client(config)
-	token, err := client.getToken()
+	token, err := client.getToken(context.Background())
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -291,28 +292,36 @@ func TestOAuth2Client_GetToken_WithCustomScopes(t *testing.T) {
 }
 
 func TestOAuth2Client_GetToken_Timeout(t *testing.T) {
-	// Create a mock server that delays response
+	// The token endpoint never answers until the test ends.
+	release := make(chan struct{})
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second) // Simulate slow server
-		w.WriteHeader(http.StatusOK)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
 	}))
 	defer mockServer.Close()
+	defer close(release)
 
-	config := &OAuth2Config{
+	client := NewOAuth2Client(&OAuth2Config{
 		TokenURL:     mockServer.URL + "/token",
 		ClientID:     "test-client-id",
 		ClientSecret: "test-client-secret",
-	}
+	})
+	client.httpClient.Timeout = 100 * time.Millisecond
 
-	client := NewOAuth2Client(config)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.getToken(context.Background())
+		done <- err
+	}()
 
-	// This test will take 5 seconds to complete
-	// In a production setting, you'd configure a timeout on the HTTP client
-	_, err := client.getToken()
-
-	// The current implementation doesn't have a timeout, so this should succeed
-	// You might want to add timeout configuration to OAuth2Client in the future
-	if err != nil {
-		t.Logf("Note: Error occurred (possibly due to timeout): %v", err)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected a timeout error, got nil")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("getToken did not apply the HTTP client timeout")
 	}
 }
