@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -17,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/riferrei/srclient"
 )
 
@@ -173,19 +173,19 @@ func (r *schemaResource) Create(ctx context.Context, req resource.CreateRequest,
 
 	subject := plan.Subject.ValueString()
 	if _, err := r.client.CreateSchema(subject, plan.Schema.ValueString(), schemaTypeOf(plan.SchemaType), expandReferences(plan.Reference)...); err != nil {
-		resp.Diagnostics.AddError("Failed to create schema", errorDetail(err))
+		resp.Diagnostics.AddError("Failed to create schema", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 		return
 	}
 
 	if !plan.Compatibility.IsNull() && !plan.Compatibility.IsUnknown() && plan.Compatibility.ValueString() != "" {
 		if _, err := r.client.ChangeSubjectCompatibilityLevel(subject, srclient.CompatibilityLevel(plan.Compatibility.ValueString())); err != nil {
-			resp.Diagnostics.AddError("Failed to set compatibility level", errorDetail(err))
+			resp.Diagnostics.AddError("Failed to set compatibility level", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 			return
 		}
 	}
 
 	plan.ID = types.StringValue(subject)
-	if found := r.readInto(&plan, &resp.Diagnostics); resp.Diagnostics.HasError() {
+	if found := r.readInto(ctx, &plan, &resp.Diagnostics); resp.Diagnostics.HasError() {
 		return
 	} else if !found {
 		resp.Diagnostics.AddError("Failed to read schema after create", fmt.Sprintf("subject %q not found immediately after creation", subject))
@@ -203,7 +203,7 @@ func (r *schemaResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 
-	found := r.readInto(&state, &resp.Diagnostics)
+	found := r.readInto(ctx, &state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -226,23 +226,22 @@ func (r *schemaResource) Update(ctx context.Context, req resource.UpdateRequest,
 
 	subject := plan.ID.ValueString()
 	if _, err := r.client.CreateSchema(subject, plan.Schema.ValueString(), schemaTypeOf(plan.SchemaType), expandReferences(plan.Reference)...); err != nil {
-		// 42201 / 409 is the incompatible-schema error from Confluent Schema Registry.
-		if strings.Contains(err.Error(), "409") || strings.Contains(err.Error(), "42201") {
-			resp.Diagnostics.AddError("Invalid schema", `invalid "schema": incompatible`)
+		if code := registryErrorCode(err); code == errCodeIncompatible || code == errCodeInvalidSchema {
+			resp.Diagnostics.AddError("Invalid schema", fmt.Sprintf("invalid \"schema\": incompatible\n\nsubject %q: %s", subject, errorDetail(err)))
 			return
 		}
-		resp.Diagnostics.AddError("Failed to update schema", errorDetail(err))
+		resp.Diagnostics.AddError("Failed to update schema", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 		return
 	}
 
 	if !plan.Compatibility.Equal(state.Compatibility) && !plan.Compatibility.IsNull() && !plan.Compatibility.IsUnknown() && plan.Compatibility.ValueString() != "" {
 		if _, err := r.client.ChangeSubjectCompatibilityLevel(subject, srclient.CompatibilityLevel(plan.Compatibility.ValueString())); err != nil {
-			resp.Diagnostics.AddError("Failed to set compatibility level", errorDetail(err))
+			resp.Diagnostics.AddError("Failed to set compatibility level", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 			return
 		}
 	}
 
-	if found := r.readInto(&plan, &resp.Diagnostics); resp.Diagnostics.HasError() {
+	if found := r.readInto(ctx, &plan, &resp.Diagnostics); resp.Diagnostics.HasError() {
 		return
 	} else if !found {
 		resp.State.RemoveResource(ctx)
@@ -262,12 +261,22 @@ func (r *schemaResource) Delete(ctx context.Context, req resource.DeleteRequest,
 
 	subject := state.ID.ValueString()
 	// Since srclient 0.7.4 a subject must be soft-deleted then hard-deleted.
+	// A subject that is already soft-deleted (for example by an earlier
+	// Delete whose permanent delete failed) goes on to the permanent delete;
+	// one that is already gone is done.
+	tflog.Debug(ctx, "Deleting subject", map[string]any{"subject": subject})
 	if err := r.client.DeleteSubject(subject, false); err != nil {
-		resp.Diagnostics.AddError("Failed to delete schema", errorDetail(err))
-		return
+		switch {
+		case registryErrorCode(err) == errCodeSubjectSoftDeleted:
+		case isNotFound(err):
+			return
+		default:
+			resp.Diagnostics.AddError("Failed to delete schema", fmt.Sprintf("subject %q: soft delete: %s", subject, errorDetail(err)))
+			return
+		}
 	}
-	if err := r.client.DeleteSubject(subject, true); err != nil {
-		resp.Diagnostics.AddError("Failed to delete schema", errorDetail(err))
+	if err := r.client.DeleteSubject(subject, true); err != nil && !isNotFound(err) {
+		resp.Diagnostics.AddError("Failed to delete schema", fmt.Sprintf("subject %q: permanent delete: %s", subject, errorDetail(err)))
 		return
 	}
 }
@@ -278,21 +287,22 @@ func (r *schemaResource) ImportState(ctx context.Context, req resource.ImportSta
 
 // readInto fetches the latest schema for m.ID's subject and populates m.
 // Returns false (without diagnostics) when the subject no longer exists.
-func (r *schemaResource) readInto(m *schemaResourceModel, diags *diag.Diagnostics) (found bool) {
+func (r *schemaResource) readInto(ctx context.Context, m *schemaResourceModel, diags *diag.Diagnostics) (found bool) {
 	subject := m.ID.ValueString()
 
 	sch, err := r.client.GetLatestSchema(subject)
 	if err != nil {
-		if strings.Contains(err.Error(), "404") {
+		if isNotFound(err) {
+			tflog.Warn(ctx, "Subject not found in Schema Registry", map[string]any{"subject": subject, "error": err.Error()})
 			return false
 		}
-		diags.AddError("Failed to read schema", errorDetail(err))
+		diags.AddError("Failed to read schema", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 		return false
 	}
 
 	compatibility, err := r.client.GetCompatibilityLevel(subject, true)
 	if err != nil {
-		diags.AddError("Failed to read compatibility level", errorDetail(err))
+		diags.AddError("Failed to read compatibility level", fmt.Sprintf("subject %q: %s", subject, errorDetail(err)))
 		return false
 	}
 
@@ -307,7 +317,11 @@ func (r *schemaResource) readInto(m *schemaResourceModel, diags *diag.Diagnostic
 	// schema. AVRO and JSON keep storing the registry's text as before.
 	registered := sch.Schema()
 	if schemaType == srclient.Protobuf && !m.Schema.IsNull() && !m.Schema.IsUnknown() && m.Schema.ValueString() != registered {
-		if found, err := r.client.LookupSchema(subject, m.Schema.ValueString(), schemaType, sch.References()...); err == nil && found.ID() == sch.ID() {
+		match, err := r.client.LookupSchema(subject, m.Schema.ValueString(), schemaType, sch.References()...)
+		switch {
+		case err != nil:
+			tflog.Debug(ctx, "PROTOBUF schema lookup failed; using the registry's text", map[string]any{"subject": subject, "error": err.Error()})
+		case match.ID() == sch.ID():
 			registered = m.Schema.ValueString()
 		}
 	}

@@ -32,7 +32,7 @@ func NewOAuth2Client(config *OAuth2Config) *OAuth2Client {
 	}
 }
 
-func (c *OAuth2Client) getToken() (*oauth2.Token, error) {
+func (c *OAuth2Client) getToken(ctx context.Context) (*oauth2.Token, error) {
 	config := &clientcredentials.Config{
 		ClientID:     c.config.ClientID,
 		ClientSecret: c.config.ClientSecret,
@@ -40,5 +40,7 @@ func (c *OAuth2Client) getToken() (*oauth2.Token, error) {
 		Scopes:       c.config.Scopes,
 	}
 
-	return config.Token(context.Background())
+	// The oauth2 package takes its HTTP client from the context; without it
+	// the default client (no timeout) is used.
+	return config.Token(context.WithValue(ctx, oauth2.HTTPClient, c.httpClient))
 }
