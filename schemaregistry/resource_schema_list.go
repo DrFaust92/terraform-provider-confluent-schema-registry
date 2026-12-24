@@ -2,7 +2,6 @@ package schemaregistry
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -49,15 +48,9 @@ func (r *schemaListResource) ListResourceConfigSchema(_ context.Context, _ list.
 }
 
 func (r *schemaListResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
+	if client := clientFromProviderData(req.ProviderData, &resp.Diagnostics); client != nil {
+		r.client = client
 	}
-	client, ok := req.ProviderData.(*srclient.SchemaRegistryClient)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider data type", fmt.Sprintf("Expected *srclient.SchemaRegistryClient, got: %T.", req.ProviderData))
-		return
-	}
-	r.client = client
 }
 
 func (r *schemaListResource) List(ctx context.Context, req list.ListRequest, stream *list.ListResultsStream) {

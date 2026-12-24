@@ -96,15 +96,9 @@ func (d *schemaDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 }
 
 func (d *schemaDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
+	if client := clientFromProviderData(req.ProviderData, &resp.Diagnostics); client != nil {
+		d.client = client
 	}
-	client, ok := req.ProviderData.(*srclient.SchemaRegistryClient)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider data type", fmt.Sprintf("Expected *srclient.SchemaRegistryClient, got: %T.", req.ProviderData))
-		return
-	}
-	d.client = client
 }
 
 func (d *schemaDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
@@ -134,10 +128,7 @@ func (d *schemaDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 
 	config.ID = types.StringValue(subject)
 	config.Schema = types.StringValue(sch.Schema())
-	config.SchemaType = types.StringValue(string(srclient.Avro))
-	if t := sch.SchemaType(); t != nil && *t != "" {
-		config.SchemaType = types.StringValue(string(*t))
-	}
+	config.SchemaType = types.StringValue(string(schemaTypeOfSchema(sch)))
 	config.SchemaID = types.Int64Value(int64(sch.ID()))
 	config.Version = types.Int64Value(int64(sch.Version()))
 	config.References = flattenReferences(sch.References())
