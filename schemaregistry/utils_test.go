@@ -32,15 +32,17 @@ func TestRegistryErrorCode(t *testing.T) {
 		body         string
 		wantCode     int
 		wantNotFound bool
+		wantIncompat bool
 	}{
-		{"subject not found", 404, `{"error_code":40401,"message":"Subject 'subject-404' not found."}`, 40401, true},
-		{"soft deleted", 404, `{"error_code":40404,"message":"Subject 'subject-404' was soft deleted."}`, 40404, true},
-		{"non-JSON 404", 404, `not found`, 404, true},
-		{"incompatible", 409, `{"error_code":409,"message":"Schema being registered is incompatible"}`, 409, false},
-		{"invalid schema", 422, `{"error_code":42201,"message":"Invalid schema"}`, 42201, false},
+		{"subject not found", 404, `{"error_code":40401,"message":"Subject 'subject-404' not found."}`, 40401, true, false},
+		{"soft deleted", 404, `{"error_code":40404,"message":"Subject 'subject-404' was soft deleted."}`, 40404, true, false},
+		{"non-JSON 404", 404, `not found`, 404, true, false},
+		{"incompatible", 409, `{"error_code":409,"message":"Schema being registered is incompatible"}`, 409, false, true},
+		{"incompatible (Confluent Platform 8)", 409, `{"error_code":40901,"message":"Schema being registered is incompatible"}`, 40901, false, true},
+		{"invalid schema", 422, `{"error_code":42201,"message":"Invalid schema"}`, 42201, false, true},
 		// The message mentions "404" but the error is a server error.
-		{"server error naming the subject", 500, `{"error_code":50001,"message":"Error in the backend data store for subject-404"}`, 50001, false},
-		{"non-JSON 500", 500, `oops`, 500, false},
+		{"server error naming the subject", 500, `{"error_code":50001,"message":"Error in the backend data store for subject-404"}`, 50001, false, false},
+		{"non-JSON 500", 500, `oops`, 500, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,6 +52,9 @@ func TestRegistryErrorCode(t *testing.T) {
 			}
 			if got := isNotFound(err); got != tt.wantNotFound {
 				t.Errorf("isNotFound() = %t, want %t (error: %v)", got, tt.wantNotFound, err)
+			}
+			if got := isIncompatible(err); got != tt.wantIncompat {
+				t.Errorf("isIncompatible() = %t, want %t (error: %v)", got, tt.wantIncompat, err)
 			}
 		})
 	}

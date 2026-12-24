@@ -226,7 +226,7 @@ func (r *schemaResource) Update(ctx context.Context, req resource.UpdateRequest,
 
 	subject := plan.ID.ValueString()
 	if _, err := r.client.CreateSchema(subject, plan.Schema.ValueString(), schemaTypeOf(plan.SchemaType), expandReferences(plan.Reference)...); err != nil {
-		if code := registryErrorCode(err); code == errCodeIncompatible || code == errCodeInvalidSchema {
+		if isIncompatible(err) {
 			resp.Diagnostics.AddError("Invalid schema", fmt.Sprintf("invalid \"schema\": incompatible\n\nsubject %q: %s", subject, errorDetail(err)))
 			return
 		}

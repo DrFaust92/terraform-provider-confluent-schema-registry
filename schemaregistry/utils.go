@@ -35,7 +35,7 @@ func errorDetail(err error) string {
 // Schema Registry error codes the provider acts on.
 const (
 	errCodeSubjectSoftDeleted = 40404 // subject was soft-deleted
-	errCodeIncompatible       = 409   // schema is incompatible with an earlier one
+	errCodeIncompatible       = 409   // schema is incompatible (Confluent Platform 8 sends 40901)
 	errCodeInvalidSchema      = 42201 // schema is invalid
 )
 
@@ -53,6 +53,13 @@ func registryErrorCode(err error) int {
 		}
 	}
 	return 0
+}
+
+// isIncompatible reports whether err rejects a schema as incompatible (HTTP
+// 409 or any 409xx error code) or invalid (42201).
+func isIncompatible(err error) bool {
+	code := registryErrorCode(err)
+	return code == errCodeIncompatible || code/100 == errCodeIncompatible || code == errCodeInvalidSchema
 }
 
 // isNotFound reports whether err is a Schema Registry "not found" error
