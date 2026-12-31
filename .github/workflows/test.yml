@@ -16,7 +16,7 @@ jobs:
           # renovate: datasource=docker depName=confluentinc/cp-schema-registry
           - "7.9.11"
           # renovate: datasource=docker depName=confluentinc/cp-schema-registry
-          - "8.4.1"
+          - "8.4.2"
     env:
       CONFLUENT_VERSION: ${{ matrix.confluent }}
     steps:
